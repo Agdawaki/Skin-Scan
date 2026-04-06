@@ -1254,15 +1254,116 @@ function showToast(msg) {
 }
 
 // ─── AI INTEGRATION ───────────────────────
-// The AI analysis call to claude-sonnet is made here using the
-// captured image and user-selected symptoms.
 async function callAI(imageDataURL, chips, notes) {
-  const desc = `
-Color: ${chips.color.join(', ') || 'not specified'}
-Texture: ${chips.texture.join(', ') || 'not specified'}
-Symptoms: ${chips.symptom.join(', ') || 'not specified'}
-Duration: ${chips.duration || 'not specified'}
-Additional notes: ${notes || 'none'}`;
+
+  // Build a rich, structured clinical description for the model
+  const colorMap = {
+    'Red': 'erythematous (red)',
+    'Dark / Black': 'hyperpigmented to dark/black',
+    'White': 'hypopigmented or white/depigmented',
+    'Brown': 'brown/tan pigmented',
+    'Pink': 'pink/salmon-colored',
+    'Yellow': 'xanthochromic (yellow)'
+  };
+  const textureMap = {
+    'Smooth': 'smooth and flat (macular or patch-like)',
+    'Rough': 'rough surface texture',
+    'Scaly': 'scaling/desquamation present',
+    'Raised': 'elevated (papular, plaque, or nodular)',
+    'Sunken': 'atrophic or depressed',
+    'Crusty': 'crusted/exudative'
+  };
+  const symptomMap = {
+    'Itchy': 'pruritus (itching)',
+    'Painful': 'pain/tenderness on palpation',
+    'Burning': 'burning or stinging sensation',
+    'Swollen': 'edema/swelling of surrounding tissue',
+    'Bleeding': 'spontaneous or contact bleeding',
+    'No symptoms': 'asymptomatic'
+  };
+
+  const colorDesc   = chips.color.map(c => colorMap[c] || c).join(', ') || 'color not specified';
+  const textureDesc = chips.texture.map(t => textureMap[t] || t).join(', ') || 'texture not specified';
+  const symptomDesc = chips.symptom.map(s => symptomMap[s] || s).join(', ') || 'symptoms not specified';
+  const durationDesc = chips.duration || 'duration not specified';
+
+  // Derive clinical clues from combinations
+  const clues = [];
+  if (chips.texture.includes('Scaly') && chips.symptom.includes('Itchy')) clues.push('pruritic scaling lesion — consider eczema, psoriasis, or tinea');
+  if (chips.texture.includes('Raised') && chips.color.includes('Dark / Black')) clues.push('raised pigmented lesion — atypical nevi or melanoma must be considered and urgently referred');
+  if (chips.symptom.includes('Burning') && chips.texture.includes('Raised')) clues.push('burning raised lesion — consider herpes zoster or contact dermatitis');
+  if (chips.color.includes('White') && chips.texture.includes('Smooth')) clues.push('hypopigmented smooth patch — consider vitiligo or post-inflammatory hypopigmentation');
+  if (chips.symptom.includes('Bleeding')) clues.push('bleeding lesion — basal cell carcinoma, squamous cell carcinoma, or traumatized seborrheic keratosis possible');
+  if (chips.duration === 'Over 3 months' && chips.texture.includes('Rough')) clues.push('chronic rough lesion — actinic keratosis or chronic dermatitis in differential');
+  if (chips.color.includes('Yellow')) clues.push('yellow lesion — consider xanthelasma, sebaceous hyperplasia, or jaundice-related skin changes');
+  if (chips.texture.includes('Crusty') && chips.symptom.includes('Painful')) clues.push('crusted painful lesion — infected eczema, impetigo, or herpes simplex');
+
+  const clinicalClues = clues.length > 0 ? `\nClinical pattern clues:\n- ${clues.join('\n- ')}` : '';
+
+  const desc = `PATIENT SKIN COMPLAINT — CLINICAL SUMMARY
+========================================
+Lesion color/appearance: ${colorDesc}
+Surface texture: ${textureDesc}
+Reported symptoms: ${symptomDesc}
+Duration: ${durationDesc}
+Patient notes: ${notes || 'None provided'}
+${clinicalClues}
+========================================
+An image of the lesion ${imageDataURL ? 'HAS been provided — analyze it carefully for morphology, borders, color variation, and size indicators' : 'has NOT been provided — rely on symptom data only'}.`;
+
+  const systemPrompt = `You are a highly accurate dermatology diagnostic AI with the clinical knowledge of a board-certified dermatologist. Your task is to analyze a patient's skin lesion based on symptom data and, when available, a direct image of the lesion.
+
+DIAGNOSTIC APPROACH:
+1. If an image is provided, analyze it first: examine morphology (macule/papule/plaque/nodule/vesicle/pustule/ulcer), borders (regular vs irregular), color uniformity, surface characteristics, and any signs of inflammation or malignancy.
+2. Cross-reference image findings with the reported symptoms to triangulate the most likely diagnoses.
+3. Apply clinical differential diagnosis reasoning — consider common conditions first (Occam's razor), but flag serious/urgent conditions when red flags are present (e.g., irregular pigmented lesion → mention melanoma with urgency note).
+4. Assign confidence scores based on symptom-condition alignment, not randomly. The top condition should reflect the strongest match.
+5. Treatments must be specific, actionable, and appropriate for OTC/home care — always note when urgent medical referral is needed.
+
+RED FLAGS that should increase urgency in your response:
+- Asymmetric or irregular borders in pigmented lesions
+- Multiple colors in one lesion
+- Rapidly changing or bleeding lesion
+- Duration over 3 months with no improvement
+- Raised dark/black lesions
+
+OUTPUT FORMAT — return ONLY valid JSON, no markdown, no preamble:
+{
+  "conditions": [
+    {
+      "name": "Full clinical condition name",
+      "confidence": 72,
+      "description": "2-sentence clinical description: what it is and why it matches this patient's presentation.",
+      "urgency": "routine | soon | urgent"
+    },
+    {
+      "name": "Second most likely condition",
+      "confidence": 45,
+      "description": "2-sentence clinical description.",
+      "urgency": "routine | soon | urgent"
+    },
+    {
+      "name": "Third condition in differential",
+      "confidence": 28,
+      "description": "2-sentence clinical description.",
+      "urgency": "routine | soon | urgent"
+    }
+  ],
+  "treatments": [
+    {"icon": "🧴", "name": "Specific treatment name", "desc": "Precise instructions: product type, application frequency, duration."},
+    {"icon": "💊", "name": "Specific treatment name", "desc": "Precise instructions."},
+    {"icon": "🚿", "name": "Specific treatment name", "desc": "Precise instructions."},
+    {"icon": "⚠️", "name": "When to see a doctor", "desc": "Specific symptoms or changes that require professional evaluation."}
+  ],
+  "overall_urgency": "routine | soon | urgent",
+  "referral_note": "One sentence: whether and how urgently to see a dermatologist."
+}
+
+Rules:
+- Confidence values must be realistic and sum to ≤150 across 3 conditions (they are independent probabilities).
+- Never fabricate — if data is insufficient, say so in the description and lower confidence accordingly.
+- Always include exactly 3 conditions and exactly 4 treatments.
+- Use proper medical terminology in condition names, but plain English in descriptions.`;
 
   try {
     const resp = await fetch('https://api.anthropic.com/v1/messages', {
@@ -1270,34 +1371,25 @@ Additional notes: ${notes || 'none'}`;
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         model: 'claude-sonnet-4-20250514',
-        max_tokens: 1000,
-        system: `You are a dermatology AI assistant. Given a user's skin description (and optionally an image), return ONLY a JSON object with this exact structure, no markdown:
-{
-  "conditions": [
-    {"name": "...", "confidence": 75, "description": "one sentence"},
-    {"name": "...", "confidence": 48, "description": "one sentence"},
-    {"name": "...", "confidence": 29, "description": "one sentence"}
-  ],
-  "treatments": [
-    {"icon": "🧴", "name": "...", "desc": "..."},
-    {"icon": "💊", "name": "...", "desc": "..."},
-    {"icon": "🚿", "name": "...", "desc": "..."}
-  ]
-}
-Confidence values must sum to ≤100. Be specific but not alarmist. Always include 3 conditions and 3 treatments.`,
+        max_tokens: 1500,
+        system: systemPrompt,
         messages: [{
           role: 'user',
           content: imageDataURL ? [
             { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: imageDataURL.split(',')[1] } },
-            { type: 'text', text: `Skin condition description:\n${desc}` }
-          ] : [{ type: 'text', text: `Skin condition description:\n${desc}` }]
+            { type: 'text', text: desc }
+          ] : [{ type: 'text', text: desc }]
         }]
       })
     });
     const data = await resp.json();
     const text = data.content?.map(b => b.text || '').join('');
     const clean = text.replace(/```json|```/g,'').trim();
-    return JSON.parse(clean);
+    const parsed = JSON.parse(clean);
+
+    // Inject urgency badges into condition cards after render
+    parsed._hasUrgency = true;
+    return parsed;
   } catch(e) {
     return null;
   }
@@ -1341,43 +1433,37 @@ async function startAnalysis() {
 }
 
 function buildAIResults(aiResult) {
-  // Conditions
+  const urgencyConfig = {
+    routine: { label: 'Routine', color: 'var(--accent2)', bg: 'rgba(58,170,120,0.1)' },
+    soon:    { label: 'See doctor soon', color: 'var(--accent)', bg: 'rgba(42,125,156,0.1)' },
+    urgent:  { label: 'Urgent', color: 'var(--accent3)', bg: 'rgba(224,123,90,0.15)' }
+  };
+
   const cList = document.getElementById('conditions-list');
   cList.innerHTML = '';
   (aiResult.conditions || []).forEach((c, idx) => {
     const rankClass = `rank-${idx+1}`;
     const fillClass = `fill-${idx+1}`;
-    cList.innerHTML += `
-      <div class="condition-card">
-        <div class="condition-rank ${rankClass}">${idx+1}</div>
-        <div class="condition-info">
-          <div class="condition-name">${c.name}</div>
-          <div class="condition-desc">${c.description}</div>
-          <div class="confidence-bar"><div class="confidence-fill ${fillClass}" style="width:${c.confidence}%"></div></div>
-          <div class="confidence-pct">${c.confidence}% match</div>
-        </div>
-      </div>`;
+    const urg = urgencyConfig[c.urgency] || urgencyConfig.routine;
+    const urgBadge = `<span style="display:inline-block;margin-left:8px;font-size:10px;font-weight:600;letter-spacing:0.5px;padding:2px 8px;border-radius:10px;background:${urg.bg};color:${urg.color};vertical-align:middle;">${urg.label}</span>`;
+    cList.innerHTML += `<div class="condition-card"><div class="condition-rank ${rankClass}">${idx+1}</div><div class="condition-info"><div class="condition-name">${c.name}${urgBadge}</div><div class="condition-desc" style="margin-top:5px;">${c.description}</div><div class="confidence-bar" style="margin-top:10px;"><div class="confidence-fill ${fillClass}" style="width:${c.confidence}%"></div></div><div class="confidence-pct">${c.confidence}% match confidence</div></div></div>`;
   });
 
-  // Treatments
+  if (aiResult.referral_note) {
+    const refBg = aiResult.overall_urgency === 'urgent' ? 'rgba(224,123,90,0.1)' : aiResult.overall_urgency === 'soon' ? 'rgba(42,125,156,0.08)' : 'rgba(58,170,120,0.08)';
+    const refBorder = aiResult.overall_urgency === 'urgent' ? 'rgba(224,123,90,0.3)' : aiResult.overall_urgency === 'soon' ? 'rgba(42,125,156,0.2)' : 'rgba(58,170,120,0.2)';
+    cList.innerHTML += `<div style="background:${refBg};border:1.5px solid ${refBorder};border-radius:14px;padding:14px 16px;margin-top:4px;font-size:13px;color:var(--text-soft);line-height:1.5;">&#x1FA7A; <strong style="color:var(--text);">Referral guidance:</strong> ${aiResult.referral_note}</div>`;
+  }
+
   const tList = document.getElementById('treatments-list');
   tList.innerHTML = '';
   (aiResult.treatments || []).forEach(t => {
-    tList.innerHTML += `
-      <div class="treatment-item">
-        <span class="treatment-icon">${t.icon}</span>
-        <div class="treatment-text"><strong>${t.name}</strong>${t.desc}</div>
-      </div>`;
+    tList.innerHTML += `<div class="treatment-item"><span class="treatment-icon">${t.icon}</span><div class="treatment-text"><strong>${t.name}</strong>${t.desc}</div></div>`;
   });
-  tList.innerHTML += `
-    <div class="treatment-item">
-      <span class="treatment-icon">🚫</span>
-      <div class="treatment-text"><strong>Avoid scratching</strong>Keep the area clean and dry to prevent secondary infection.</div>
-    </div>`;
 
   const count = Object.values(selectedChips).flat().filter(Boolean).length;
-  document.getElementById('results-subtitle').textContent =
-    `AI analysis based on your image and ${count} symptom${count !== 1 ? 's' : ''}`;
+  const imgNote = capturedImageDataURL ? ' + image analysis' : '';
+  document.getElementById('results-subtitle').textContent = `AI analysis based on ${count} symptom${count !== 1 ? 's' : ''}${imgNote}`;
 }
 </script>
 </body>
